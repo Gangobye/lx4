@@ -1,0 +1,127 @@
+import re
+import numpy as np
+import matplotlib.pyplot as plt
+from wordcloud import WordCloud, STOPWORDS
+import tensorflow as tf
+from tensorflow.keras.models import Model
+from tensorflow.keras.layers import Input, Embedding, Lambda, Dense
+from tensorflow.keras.optimizers import Adam
+import nltk
+from nltk.corpus import stopwords
+
+nltk.download('stopwords', quiet=True)
+np.random.seed(42)
+tf.random.set_seed(42)  # same splits/weights each run
+
+
+# STEP 1: WordCloud Visualization
+
+wc_stopwords = set(STOPWORDS)
+sentences = """We are about to study the idea of a computational process.
+Computational processes are abstract beings that inhabit computers.
+As they evolve, processes manipulate other abstract things called data.
+The evolution of a process is directed by a pattern of rules
+called a program. People create programs to direct processes. In effect,
+we conjure the spirits of the computer with our spells."""
+
+wordcloud = WordCloud(
+    background_color='white',
+    stopwords=wc_stopwords,
+    max_words=200,
+    max_font_size=40,
+    random_state=42
+).generate(sentences)
+
+plt.figure(figsize=(8, 8))
+plt.imshow(wordcloud, interpolation='bilinear')
+plt.axis('off')
+plt.show()
+
+
+# STEP 2: Text Cleaning
+
+text = re.sub('[^A-Za-z0-9]+', ' ', sentences)
+text = re.sub(r'(?:^| )\w(?:$| )', ' ', text).strip()  # remove single letters
+text = text.lower()
+print("After cleaning:\n", text, "\n")
+
+
+# STEP 3: Stopword Removal
+
+stop_words = set(stopwords.words('english'))
+tokens = text.split()
+tokens_no_stop = [tok for tok in tokens if tok not in stop_words]
+text = ' '.join(tokens_no_stop)
+print("After removing stopwords:\n", text, "\n")
+
+
+# STEP 4: Tokenization & Vocabulary
+
+words = text.split()
+vocab = sorted(list(set(words)))
+vocab_size = len(vocab)
+embed_dim = 10  # size of word vectors
+context_size = 2
+word_to_ix = {w: i for i, w in enumerate(vocab)}
+ix_to_word = {i: w for i, w in enumerate(vocab)}
+
+print("Vocabulary size:", vocab_size, "\n")
+
+
+# STEP 5: Create (Context, Target) Pairs
+
+contexts, targets = [], []
+for i in range(context_size, len(words) - context_size):
+    # context = 2 words before and 2 after
+    context_tokens = words[i - 2:i] + words[i + 1:i + 3]
+    target_token = words[i]
+    contexts.append([word_to_ix[w] for w in context_tokens])
+    targets.append(word_to_ix[target_token])
+
+contexts = np.array(contexts)
+targets = np.array(targets)
+
+print("Contexts shape:", contexts.shape)
+print("Targets shape:", targets.shape, "\n")
+print("Sample context-target pairs:")
+for i in range(5):
+    ctxt = [ix_to_word[idx] for idx in contexts[i]]
+    print(f"{ctxt} -> {ix_to_word[targets[i]]}")
+
+# STEP 6: Build CBOW Model
+input_len = 2 * context_size
+inputs = Input(shape=(input_len,), dtype='int32', name='context_input')
+emb_layer = Embedding(input_dim=vocab_size, output_dim=embed_dim, input_length=input_len, name='embedding')
+embedded_context = emb_layer(inputs)
+average_context = Lambda(lambda x: tf.reduce_mean(x, axis=1), name='average')(embedded_context)
+output = Dense(vocab_size, activation='softmax', name='output')(average_context)
+
+cbow_model = Model(inputs=inputs, outputs=output)
+cbow_model.compile(optimizer=Adam(learning_rate=0.01),
+                   loss='sparse_categorical_crossentropy',
+                   metrics=['accuracy'])
+
+cbow_model.summary()
+
+# STEP 7: Train Model
+history = cbow_model.fit(contexts, targets, batch_size=4, epochs=120, verbose=1)
+
+# STEP 8: Results
+final_loss = history.history['loss'][-1]
+final_acc = history.history['accuracy'][-1]
+print(f"\nFinal Loss: {final_loss:.4f}, Final Accuracy: {final_acc:.4f}\n")
+
+learned_embeddings = cbow_model.get_layer('embedding').get_weights()[0]
+print("Embeddings shape:", learned_embeddings.shape)
+print("Example vector:", learned_embeddings[0], "\n")
+
+pred_probs = cbow_model.predict(contexts[:10])
+predicted_idxs = np.argmax(pred_probs, axis=1)
+
+print("Example Predictions:")
+for i in range(min(10, len(contexts))):
+    ctxt_words = [ix_to_word[idx] for idx in contexts[i]]
+    pred_word = ix_to_word[predicted_idxs[i]]
+    true_word = ix_to_word[targets[i]]
+    print(f"Context: {ctxt_words} -> Predicted: {pred_word} | Actual: {true_word}")
+
